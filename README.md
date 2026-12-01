@@ -5,7 +5,9 @@ Android app for showing real-time mobile/Wi-Fi download and upload speeds in a s
 ## Features
 
 - Live download and upload speed
+- Mobile 5G/data network traffic measurement
 - Draggable on-screen indicator
+- Notification "Stop" action
 - Foreground notification while monitoring
 - Starts after Android overlay permission is granted
 - Designed for Samsung Galaxy A06 5G and other Android devices

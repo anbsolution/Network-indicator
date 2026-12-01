@@ -43,9 +43,16 @@ class SpeedIndicatorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_INDICATOR) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        isRunning = true
         startForeground(NOTIFICATION_ID, buildNotification("Downloading: 0 B/s  •  Uploading: 0 B/s"))
-        lastRxBytes = android.net.TrafficStats.getTotalRxBytes()
-        lastTxBytes = android.net.TrafficStats.getTotalTxBytes()
+        lastRxBytes = readMobileRxBytes()
+        lastTxBytes = readMobileTxBytes()
         lastTime = System.currentTimeMillis()
         handler.removeCallbacks(updateTask)
         handler.post(updateTask)
@@ -53,6 +60,7 @@ class SpeedIndicatorService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         handler.removeCallbacks(updateTask)
         if (::indicator.isInitialized) {
             windowManager.removeView(indicator)
@@ -84,6 +92,16 @@ class SpeedIndicatorService : Service() {
             .setContentText(speedText)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
+            .addAction(
+                0,
+                "Stop",
+                PendingIntent.getService(
+                    this,
+                    1,
+                    Intent(this, SpeedIndicatorService::class.java).setAction(ACTION_STOP_INDICATOR),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
             .setContentIntent(
                 PendingIntent.getActivity(
                     this,
@@ -134,8 +152,8 @@ class SpeedIndicatorService : Service() {
     private fun updateSpeed() {
         val now = System.currentTimeMillis()
         val elapsedSeconds = ((now - lastTime).coerceAtLeast(1L)).toDouble() / 1000.0
-        val rxBytes = android.net.TrafficStats.getTotalRxBytes()
-        val txBytes = android.net.TrafficStats.getTotalTxBytes()
+        val rxBytes = readMobileRxBytes()
+        val txBytes = readMobileTxBytes()
         val downloadPerSecond = ((rxBytes - lastRxBytes).coerceAtLeast(0).toDouble() / elapsedSeconds).toLong()
         val uploadPerSecond = ((txBytes - lastTxBytes).coerceAtLeast(0).toDouble() / elapsedSeconds).toLong()
 
@@ -149,6 +167,16 @@ class SpeedIndicatorService : Service() {
         lastRxBytes = rxBytes
         lastTxBytes = txBytes
         lastTime = now
+    }
+
+    private fun readMobileRxBytes(): Long {
+        val mobileBytes = android.net.TrafficStats.getMobileRxBytes()
+        return if (mobileBytes >= 0) mobileBytes else android.net.TrafficStats.getTotalRxBytes()
+    }
+
+    private fun readMobileTxBytes(): Long {
+        val mobileBytes = android.net.TrafficStats.getMobileTxBytes()
+        return if (mobileBytes >= 0) mobileBytes else android.net.TrafficStats.getTotalTxBytes()
     }
 
     private fun formatBytes(bytesPerSecond: Long): String {
@@ -176,8 +204,15 @@ class SpeedIndicatorService : Service() {
                     touchStartY = event.rawY
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (event.rawX - touchStartX).toInt()
-                    params.y = startY + (event.rawY - touchStartY).toInt()
+                    val display = windowManager.defaultDisplay
+                    val width = display.width
+                    val height = display.height
+                    val indicatorWidth = indicator.width
+                    val indicatorHeight = indicator.height
+                    val requestedX = startX + (event.rawX - touchStartX).toInt()
+                    val requestedY = startY + (event.rawY - touchStartY).toInt()
+                    params.x = requestedX.coerceIn(0, (width - indicatorWidth).coerceAtLeast(0))
+                    params.y = requestedY.coerceIn(0, (height - indicatorHeight).coerceAtLeast(0))
                     windowManager.updateViewLayout(indicator, params)
                 }
             }
@@ -186,8 +221,13 @@ class SpeedIndicatorService : Service() {
     }
 
     companion object {
+        const val ACTION_STOP_INDICATOR =
+            "com.anbsolution.networkindicator.ACTION_STOP_INDICATOR"
         private const val CHANNEL_ID = "network_indicator_channel"
         private const val NOTIFICATION_ID = 4242
         private const val UPDATE_INTERVAL_MS = 1000L
+        @Volatile
+        var isRunning = false
+            private set
     }
 }

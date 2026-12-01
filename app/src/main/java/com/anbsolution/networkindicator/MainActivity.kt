@@ -58,6 +58,15 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::statusText.isInitialized) {
+            statusText.text =
+                if (SpeedIndicatorService.isRunning) "Indicator running."
+                else "Enable permissions, then start the indicator."
+        }
+    }
+
     private fun requestPermissionsAndStart(status: TextView) {
         if (!Settings.canDrawOverlays(this)) {
             AlertDialog.Builder(this)
