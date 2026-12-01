@@ -27,11 +27,16 @@ class SpeedIndicatorService : Service() {
     private var lastTxBytes = 0L
     private var lastTime = 0L
     private var initialParams: WindowManager.LayoutParams? = null
+    private var refreshIntervalMs = AppPreferences.DEFAULT_INTERVAL_MS
 
     private val updateTask = object : Runnable {
         override fun run() {
             updateSpeed()
-            handler.postDelayed(this, UPDATE_INTERVAL_MS)
+            refreshIntervalMs = AppPreferences.get(this@SpeedIndicatorService).getLong(
+                AppPreferences.KEY_INTERVAL,
+                AppPreferences.DEFAULT_INTERVAL_MS
+            ).coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
+            handler.postDelayed(this, refreshIntervalMs)
         }
     }
 
@@ -51,11 +56,15 @@ class SpeedIndicatorService : Service() {
 
         isRunning = true
         startForeground(NOTIFICATION_ID, buildNotification("Downloading: 0 B/s  •  Uploading: 0 B/s"))
-        lastRxBytes = readMobileRxBytes()
-        lastTxBytes = readMobileTxBytes()
+        lastRxBytes = android.net.TrafficStats.getTotalRxBytes()
+        lastTxBytes = android.net.TrafficStats.getTotalTxBytes()
         lastTime = System.currentTimeMillis()
+        refreshIntervalMs = AppPreferences.get(this).getLong(
+            AppPreferences.KEY_INTERVAL,
+            AppPreferences.DEFAULT_INTERVAL_MS
+        ).coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
         handler.removeCallbacks(updateTask)
-        handler.post(updateTask)
+        handler.postDelayed(updateTask, refreshIntervalMs)
         return START_STICKY
     }
 
@@ -88,8 +97,9 @@ class SpeedIndicatorService : Service() {
     private fun buildNotification(speedText: String) =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Network speed")
-            .setContentText(speedText)
+            .setContentTitle(speedText)
+            .setContentText("Tap to open speed settings")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(speedText))
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .addAction(
@@ -142,25 +152,36 @@ class SpeedIndicatorService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 180
+            val preferences = AppPreferences.get(this@SpeedIndicatorService)
+            x = preferences.getInt(AppPreferences.KEY_X, 24)
+            y = preferences.getInt(AppPreferences.KEY_Y, 180)
         }
         initialParams = params
         windowManager.addView(indicator, params)
+        indicator.post {
+            if (indicator.isAttachedToWindow) {
+                val width = windowManager.defaultDisplay.width
+                val height = windowManager.defaultDisplay.height
+                params.x = params.x.coerceIn(0, (width - indicator.width).coerceAtLeast(0))
+                params.y = params.y.coerceIn(0, (height - indicator.height).coerceAtLeast(0))
+                windowManager.updateViewLayout(indicator, params)
+            }
+        }
     }
 
     private fun updateSpeed() {
         val now = System.currentTimeMillis()
         val elapsedSeconds = ((now - lastTime).coerceAtLeast(1L)).toDouble() / 1000.0
-        val rxBytes = readMobileRxBytes()
-        val txBytes = readMobileTxBytes()
+        val rxBytes = android.net.TrafficStats.getTotalRxBytes()
+        val txBytes = android.net.TrafficStats.getTotalTxBytes()
         val downloadPerSecond = ((rxBytes - lastRxBytes).coerceAtLeast(0).toDouble() / elapsedSeconds).toLong()
         val uploadPerSecond = ((txBytes - lastTxBytes).coerceAtLeast(0).toDouble() / elapsedSeconds).toLong()
 
-        val text = "↓ ${formatBytes(downloadPerSecond)}/s\n↑ ${formatBytes(uploadPerSecond)}/s"
+        val text = "↓ ${formatSpeed(downloadPerSecond)}\n↑ ${formatSpeed(uploadPerSecond)}"
         speedText.text = text
 
-        val notificationText = "Downloading: ${formatBytes(downloadPerSecond)}/s  •  Uploading: ${formatBytes(uploadPerSecond)}/s"
+        val notificationText =
+            "↓ ${formatSpeed(downloadPerSecond)}  •  ↑ ${formatSpeed(uploadPerSecond)}"
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, buildNotification(notificationText))
 
@@ -169,23 +190,20 @@ class SpeedIndicatorService : Service() {
         lastTime = now
     }
 
-    private fun readMobileRxBytes(): Long {
-        val mobileBytes = android.net.TrafficStats.getMobileRxBytes()
-        return if (mobileBytes >= 0) mobileBytes else android.net.TrafficStats.getTotalRxBytes()
-    }
-
-    private fun readMobileTxBytes(): Long {
-        val mobileBytes = android.net.TrafficStats.getMobileTxBytes()
-        return if (mobileBytes >= 0) mobileBytes else android.net.TrafficStats.getTotalTxBytes()
-    }
-
-    private fun formatBytes(bytesPerSecond: Long): String {
-        if (bytesPerSecond < 1024) return "$bytesPerSecond B"
+    private fun formatSpeed(bytesPerSecond: Long): String {
+        val unit = AppPreferences.get(this).getString(
+            AppPreferences.KEY_UNIT,
+            AppPreferences.UNIT_AUTO
+        )
+        if (unit == AppPreferences.UNIT_MBPS) {
+            return String.format("%.2f Mbps", bytesPerSecond * 8.0 / 1_000_000.0)
+        }
+        if (bytesPerSecond < 1024) return "$bytesPerSecond B/s"
         val kb = bytesPerSecond / 1024.0
-        if (kb < 1024) return String.format("%.1f KB", kb)
+        if (kb < 1024) return String.format("%.1f KB/s", kb)
         val mb = kb / 1024.0
-        if (mb < 1024) return String.format("%.1f MB", mb)
-        return String.format("%.1f GB", mb / 1024.0)
+        if (mb < 1024) return String.format("%.1f MB/s", mb)
+        return String.format("%.1f GB/s", mb / 1024.0)
     }
 
     private inner class DragTouchListener : View.OnTouchListener {
@@ -215,6 +233,12 @@ class SpeedIndicatorService : Service() {
                     params.y = requestedY.coerceIn(0, (height - indicatorHeight).coerceAtLeast(0))
                     windowManager.updateViewLayout(indicator, params)
                 }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    AppPreferences.get(this@SpeedIndicatorService).edit()
+                        .putInt(AppPreferences.KEY_X, params.x)
+                        .putInt(AppPreferences.KEY_Y, params.y)
+                        .apply()
+                }
             }
             return true
         }
@@ -225,7 +249,8 @@ class SpeedIndicatorService : Service() {
             "com.anbsolution.networkindicator.ACTION_STOP_INDICATOR"
         private const val CHANNEL_ID = "network_indicator_channel"
         private const val NOTIFICATION_ID = 4242
-        private const val UPDATE_INTERVAL_MS = 1000L
+        private const val MIN_INTERVAL_MS = 500L
+        private const val MAX_INTERVAL_MS = 5000L
         @Volatile
         var isRunning = false
             private set

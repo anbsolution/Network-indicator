@@ -51,10 +51,16 @@ class MainActivity : Activity() {
             }
         }
 
+        val settingsButton = Button(this).apply {
+            text = "Display and background settings"
+            setOnClickListener { showSettings() }
+        }
+
         root.addView(title)
         root.addView(statusText)
         root.addView(startButton)
         root.addView(stopButton)
+        root.addView(settingsButton)
         setContentView(root)
     }
 
@@ -63,7 +69,61 @@ class MainActivity : Activity() {
         if (::statusText.isInitialized) {
             statusText.text =
                 if (SpeedIndicatorService.isRunning) "Indicator running."
-                else "Enable permissions, then start the indicator."
+                else "Enable overlay permission, then start the indicator."
+        }
+    }
+
+    private fun showSettings() {
+        val preferences = AppPreferences.get(this)
+        val unit = preferences.getString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_AUTO)
+        val interval = preferences.getLong(
+            AppPreferences.KEY_INTERVAL,
+            AppPreferences.DEFAULT_INTERVAL_MS
+        )
+        val options = arrayOf(
+            "Speed unit: Auto (B/s, KB/s, MB/s)${if (unit == AppPreferences.UNIT_AUTO) " ✓" else ""}",
+            "Speed unit: Mbps${if (unit == AppPreferences.UNIT_MBPS) " ✓" else ""}",
+            "Refresh interval: 0.5 seconds${if (interval == 500L) " ✓" else ""}",
+            "Refresh interval: 1 second${if (interval == 1000L) " ✓" else ""}",
+            "Refresh interval: 2 seconds${if (interval == 2000L) " ✓" else ""}",
+            "Refresh interval: 5 seconds${if (interval == 5000L) " ✓" else ""}",
+            "Open battery optimization settings"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("Indicator settings")
+            .setItems(options) { _, selected ->
+                when (selected) {
+                    0 -> preferences.edit().putString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_AUTO).apply()
+                    1 -> preferences.edit().putString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_MBPS).apply()
+                    2 -> preferences.edit().putLong(AppPreferences.KEY_INTERVAL, 500L).apply()
+                    3 -> preferences.edit().putLong(AppPreferences.KEY_INTERVAL, 1000L).apply()
+                    4 -> preferences.edit().putLong(AppPreferences.KEY_INTERVAL, 2000L).apply()
+                    5 -> preferences.edit().putLong(AppPreferences.KEY_INTERVAL, 5000L).apply()
+                    6 -> openBatteryOptimizationSettings()
+                }
+                if (selected in 0..5) showSettings()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun openBatteryOptimizationSettings() {
+        val settingsIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        if (settingsIntent.resolveActivity(packageManager) != null) {
+            startActivity(settingsIntent)
+            Toast.makeText(
+                this,
+                "Find Network Indicator and allow unrestricted background use.",
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+            )
         }
     }
 
