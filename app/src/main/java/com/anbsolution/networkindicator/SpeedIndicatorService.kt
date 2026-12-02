@@ -16,6 +16,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -36,6 +38,9 @@ class SpeedIndicatorService : Service() {
     private var refreshIntervalMs = AppPreferences.DEFAULT_INTERVAL_MS
     private var sessionRxBytes = 0L
     private var sessionTxBytes = 0L
+    private var appliedTheme: String? = null
+    private var appliedTextSize = 0
+    private var lastNotificationUpdateMs = 0L
 
     private val updateTask = object : Runnable {
         override fun run() {
@@ -57,16 +62,18 @@ class SpeedIndicatorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_INDICATOR) {
+            AppPreferences.get(this).edit().putBoolean(AppPreferences.KEY_ENABLED, false).apply()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
         isRunning = true
+        AppPreferences.get(this).edit().putBoolean(AppPreferences.KEY_ENABLED, true).apply()
         startForeground(NOTIFICATION_ID, buildNotification("Downloading: 0 B/s  •  Uploading: 0 B/s"))
         lastRxBytes = android.net.TrafficStats.getTotalRxBytes()
         lastTxBytes = android.net.TrafficStats.getTotalTxBytes()
-        lastTime = System.currentTimeMillis()
+        lastTime = SystemClock.elapsedRealtime()
         sessionRxBytes = 0L
         sessionTxBytes = 0L
         refreshIntervalMs = AppPreferences.get(this).getLong(
@@ -80,9 +87,10 @@ class SpeedIndicatorService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        AppPreferences.get(this).edit().putBoolean(AppPreferences.KEY_ENABLED, false).apply()
         handler.removeCallbacks(updateTask)
         if (::indicator.isInitialized) {
-            windowManager.removeView(indicator)
+            if (indicator.isAttachedToWindow) windowManager.removeView(indicator)
         }
         super.onDestroy()
     }
@@ -133,34 +141,21 @@ class SpeedIndicatorService : Service() {
             .build()
 
     private fun createIndicator() {
-        val theme = AppPreferences.get(this).getString(AppPreferences.KEY_THEME, AppPreferences.THEME_DARK)
-        val darkTheme = theme == AppPreferences.THEME_DARK
         speedText = TextView(this).apply {
             text = "↓ 0 B/s\n↑ 0 B/s\nWi-Fi"
-            textSize = 13f
             typeface = Typeface.create("sans", Typeface.BOLD)
-            setTextColor(if (darkTheme) Color.WHITE else Color.parseColor("#17201B"))
             setLineSpacing(3f, 1f)
-            setPadding(28, 18, 28, 18)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             gravity = Gravity.START
         }
 
         indicator = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            if (darkTheme) {
-                setBackgroundResource(R.drawable.indicator_background)
-            } else {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    setColor(Color.parseColor("#F7FBF8"))
-                    setStroke(dp(1), Color.parseColor("#BFCBC3"))
-                    cornerRadius = dp(14).toFloat()
-                }
-            }
             elevation = 16f
             addView(speedText)
             setOnTouchListener(DragTouchListener())
         }
+        applyIndicatorStyle(force = true)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -171,13 +166,13 @@ class SpeedIndicatorService : Service() {
                 @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             val preferences = AppPreferences.get(this@SpeedIndicatorService)
-            x = preferences.getInt(AppPreferences.KEY_X, 24)
-            y = preferences.getInt(AppPreferences.KEY_Y, 180)
+            x = preferences.getInt(AppPreferences.KEY_X, dp(8))
+            y = preferences.getInt(AppPreferences.KEY_Y, statusBarHeight() + dp(4))
         }
         initialParams = params
         windowManager.addView(indicator, params)
@@ -186,14 +181,15 @@ class SpeedIndicatorService : Service() {
                 val width = windowManager.defaultDisplay.width
                 val height = windowManager.defaultDisplay.height
                 params.x = params.x.coerceIn(0, (width - indicator.width).coerceAtLeast(0))
-                params.y = params.y.coerceIn(0, (height - indicator.height).coerceAtLeast(0))
+                params.y = params.y.coerceIn(statusBarHeight() + dp(4), maxOverlayY(height, indicator.height))
                 windowManager.updateViewLayout(indicator, params)
             }
         }
     }
 
     private fun updateSpeed() {
-        val now = System.currentTimeMillis()
+        applyIndicatorStyle()
+        val now = SystemClock.elapsedRealtime()
         val elapsedSeconds = ((now - lastTime).coerceAtLeast(1L)).toDouble() / 1000.0
         val rxBytes = android.net.TrafficStats.getTotalRxBytes()
         val txBytes = android.net.TrafficStats.getTotalTxBytes()
@@ -207,10 +203,13 @@ class SpeedIndicatorService : Service() {
         val text = "↓ ${formatSpeed(downloadPerSecond)}\n↑ ${formatSpeed(uploadPerSecond)}\n$connection"
         speedText.text = text
 
-        val notificationText =
-            "↓ ${formatSpeed(downloadPerSecond)}  •  ↑ ${formatSpeed(uploadPerSecond)}"
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification(notificationText))
+        if (now - lastNotificationUpdateMs >= NOTIFICATION_REFRESH_MS) {
+            val notificationText =
+                "↓ ${formatSpeed(downloadPerSecond)}  •  ↑ ${formatSpeed(uploadPerSecond)}"
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.notify(NOTIFICATION_ID, buildNotification(notificationText))
+            lastNotificationUpdateMs = now
+        }
 
         val preferences = AppPreferences.get(this)
         preferences.edit()
@@ -260,6 +259,44 @@ class SpeedIndicatorService : Service() {
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
+    private fun statusBarHeight(): Int {
+        val resourceId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resourceId > 0) resources.getDimensionPixelSize(resourceId) else dp(24)
+    }
+
+    private fun navigationBarHeight(): Int {
+        val resourceId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (resourceId > 0) resources.getDimensionPixelSize(resourceId) else 0
+    }
+
+    private fun maxOverlayY(displayHeight: Int, overlayHeight: Int): Int =
+        (displayHeight - navigationBarHeight() - overlayHeight)
+            .coerceAtLeast(statusBarHeight() + dp(4))
+
+    private fun applyIndicatorStyle(force: Boolean = false) {
+        val preferences = AppPreferences.get(this)
+        val theme = preferences.getString(AppPreferences.KEY_THEME, AppPreferences.THEME_DARK)
+            ?: AppPreferences.THEME_DARK
+        val textSize = preferences.getInt(
+            AppPreferences.KEY_TEXT_SIZE,
+            AppPreferences.DEFAULT_TEXT_SIZE_SP
+        ).coerceIn(MIN_TEXT_SIZE_SP, MAX_TEXT_SIZE_SP)
+        if (!force && theme == appliedTheme && textSize == appliedTextSize) return
+
+        val darkTheme = theme == AppPreferences.THEME_DARK
+        speedText.setTextColor(if (darkTheme) Color.WHITE else Color.parseColor("#17201B"))
+        speedText.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat())
+        indicator.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(if (darkTheme) Color.parseColor("#F21A211D") else Color.parseColor("#F7FBF8"))
+            setStroke(dp(1), if (darkTheme) Color.parseColor("#334F5B52") else Color.parseColor("#BFCBC3"))
+            cornerRadius = dp(14).toFloat()
+        }
+        appliedTheme = theme
+        appliedTextSize = textSize
+        indicator.requestLayout()
+    }
+
     private fun formatSpeed(bytesPerSecond: Long): String {
         val unit = AppPreferences.get(this).getString(
             AppPreferences.KEY_UNIT,
@@ -300,7 +337,10 @@ class SpeedIndicatorService : Service() {
                     val requestedX = startX + (event.rawX - touchStartX).toInt()
                     val requestedY = startY + (event.rawY - touchStartY).toInt()
                     params.x = requestedX.coerceIn(0, (width - indicatorWidth).coerceAtLeast(0))
-                    params.y = requestedY.coerceIn(0, (height - indicatorHeight).coerceAtLeast(0))
+                    params.y = requestedY.coerceIn(
+                        statusBarHeight() + dp(4),
+                        maxOverlayY(height, indicatorHeight)
+                    )
                     windowManager.updateViewLayout(indicator, params)
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -327,6 +367,9 @@ class SpeedIndicatorService : Service() {
         const val EXTRA_TX = "tx"
         private const val MIN_INTERVAL_MS = 500L
         private const val MAX_INTERVAL_MS = 5000L
+        private const val MIN_TEXT_SIZE_SP = 10
+        private const val MAX_TEXT_SIZE_SP = 18
+        private const val NOTIFICATION_REFRESH_MS = 5000L
         @Volatile
         var isRunning = false
             private set

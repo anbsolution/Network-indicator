@@ -21,13 +21,14 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
     private lateinit var statusTitle: TextView
     private lateinit var statusDetail: TextView
-    private lateinit var primaryButton: Button
+    private lateinit var indicatorSwitch: Switch
     private lateinit var statusDot: View
     private lateinit var liveDownload: TextView
     private lateinit var liveUpload: TextView
@@ -35,6 +36,8 @@ class MainActivity : Activity() {
     private lateinit var sessionDownload: TextView
     private lateinit var sessionUpload: TextView
     private lateinit var historyView: SpeedHistoryView
+    private var updatingSwitch = false
+    private var pendingStart = false
 
     private val liveReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -108,22 +111,28 @@ class MainActivity : Activity() {
         statusCard.addView(statusDot)
         statusCard.addView(statusCopy)
 
-        primaryButton = Button(this).apply {
-            text = "Start indicator"
+        indicatorSwitch = Switch(this).apply {
+            text = "Show top indicator"
             textSize = 15f
-            isAllCaps = false
             typeface = Typeface.create("sans", Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(dp(18), dp(14), dp(18), dp(14))
+            setTextColor(Color.parseColor("#17201B"))
+            setPadding(dp(4), dp(10), dp(4), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(16) }
-            background = roundedBackground("#176B45", 8f)
-            stateListAnimator = null
-            setOnClickListener {
-                if (SpeedIndicatorService.isRunning) stopIndicator()
-                else requestPermissionsAndStart()
+            setOnCheckedChangeListener { _, enabled ->
+                if (updatingSwitch) return@setOnCheckedChangeListener
+                if (enabled) {
+                    requestPermissionsAndStart()
+                } else {
+                    pendingStart = false
+                    if (SpeedIndicatorService.isRunning) stopIndicator()
+                    else AppPreferences.get(this@MainActivity).edit()
+                        .putBoolean(AppPreferences.KEY_ENABLED, false)
+                        .apply()
+                    updateRunningState()
+                }
             }
         }
 
@@ -153,7 +162,7 @@ class MainActivity : Activity() {
         content.addView(header)
         content.addView(subtitle)
         content.addView(statusCard)
-        content.addView(primaryButton)
+        content.addView(indicatorSwitch)
         content.addView(liveCard)
         content.addView(historyCard)
         content.addView(preferencesCard)
@@ -322,6 +331,31 @@ class MainActivity : Activity() {
         themeRow.addView(darkTheme)
         themeRow.addView(lightTheme)
         card.addView(themeRow)
+
+        card.addView(label("Text size").apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(16)
+        })
+        val textSizeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val textSizes = listOf(11 to "Small", 13 to "Medium", 16 to "Large")
+        val selectedTextSize = preferences.getInt(
+            AppPreferences.KEY_TEXT_SIZE,
+            AppPreferences.DEFAULT_TEXT_SIZE_SP
+        )
+        textSizes.forEach { (size, title) ->
+            val button = unitButton(title, selectedTextSize == size)
+            button.setOnClickListener {
+                preferences.edit().putInt(AppPreferences.KEY_TEXT_SIZE, size).apply()
+                refreshTextSizeButtons(textSizeRow, size)
+            }
+            textSizeRow.addView(button)
+        }
+        card.addView(textSizeRow)
         return card
     }
 
@@ -384,28 +418,41 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (pendingStart) {
+            pendingStart = false
+            if (Settings.canDrawOverlays(this)) {
+                requestNotificationPermissionOrStart()
+            } else {
+                setSwitchChecked(false)
+                Toast.makeText(this, "Overlay permission is required", Toast.LENGTH_LONG).show()
+            }
+        }
         updateRunningState()
         refreshLivePreferences()
         refreshHistory()
     }
 
     private fun updateRunningState() {
-        if (!::primaryButton.isInitialized) return
-        if (SpeedIndicatorService.isRunning) {
-            statusTitle.text = "Indicator running"
-            statusDetail.text = "Floating speed monitor is visible"
+        if (!::indicatorSwitch.isInitialized) return
+        val enabled = pendingStart || SpeedIndicatorService.isRunning || AppPreferences.get(this)
+            .getBoolean(AppPreferences.KEY_ENABLED, false)
+        setSwitchChecked(enabled)
+        if (enabled) {
+            statusTitle.text = if (pendingStart) "Indicator starting" else "Indicator running"
+            statusDetail.text = if (pendingStart) "Allow the requested permission to continue"
+                else "Top-edge overlay is active below the system status bar"
             statusDot.background = roundedBackground("#27A267", 5f)
-            primaryButton.text = "Stop indicator"
-            primaryButton.background = roundedBackground("#E8ECE9", 8f)
-            primaryButton.setTextColor(Color.parseColor("#3F4B44"))
         } else {
             statusTitle.text = "Indicator off"
             statusDetail.text = "Start to monitor download and upload speed"
             statusDot.background = roundedBackground("#A9B4AE", 5f)
-            primaryButton.text = "Start indicator"
-            primaryButton.background = roundedBackground("#176B45", 8f)
-            primaryButton.setTextColor(Color.WHITE)
         }
+    }
+
+    private fun setSwitchChecked(checked: Boolean) {
+        updatingSwitch = true
+        indicatorSwitch.isChecked = checked
+        updatingSwitch = false
     }
 
     override fun onStart() {
@@ -454,6 +501,13 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun refreshTextSizeButtons(row: LinearLayout, size: Int) {
+        val sizes = listOf(11, 13, 16)
+        for (index in 0 until row.childCount) {
+            styleSegment(row.getChildAt(index) as Button, sizes[index] == size)
+        }
+    }
+
     private fun refreshLivePreferences() {
         if (!::liveDownload.isInitialized) return
         val preferences = AppPreferences.get(this)
@@ -491,6 +545,7 @@ class MainActivity : Activity() {
 
     private fun stopIndicator() {
         stopService(Intent(this, SpeedIndicatorService::class.java))
+        AppPreferences.get(this).edit().putBoolean(AppPreferences.KEY_ENABLED, false).apply()
         Toast.makeText(this, "Indicator stopped", Toast.LENGTH_SHORT).show()
         updateRunningState()
     }
@@ -507,13 +562,17 @@ class MainActivity : Activity() {
 
     private fun requestPermissionsAndStart() {
         if (!Settings.canDrawOverlays(this)) {
+            pendingStart = true
             AlertDialog.Builder(this)
                 .setTitle("Show over other apps")
                 .setMessage("Choose Network Indicator and enable \"Allow display over other apps\".")
                 .setPositiveButton("Open settings") { _, _ ->
                     startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                 }
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton("Cancel") { _, _ ->
+                    pendingStart = false
+                    setSwitchChecked(false)
+                }
                 .show()
             return
         }
@@ -521,22 +580,38 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
+            pendingStart = true
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
             return
         }
         startIndicator()
     }
 
+    private fun requestNotificationPermissionOrStart() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingStart = true
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
+        } else {
+            startIndicator()
+        }
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST) pendingStart = false
         if (requestCode == NOTIFICATION_PERMISSION_REQUEST && grantResults.isNotEmpty() &&
             grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
         ) startIndicator()
-        else if (requestCode == NOTIFICATION_PERMISSION_REQUEST)
+        else if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            setSwitchChecked(false)
             Toast.makeText(this, "Notification permission is needed for background monitoring", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun startIndicator() {
+        AppPreferences.get(this).edit().putBoolean(AppPreferences.KEY_ENABLED, true).apply()
         val intent = Intent(this, SpeedIndicatorService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
         else startService(intent)

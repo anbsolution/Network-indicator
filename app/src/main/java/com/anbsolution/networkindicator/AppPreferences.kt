@@ -9,6 +9,8 @@ internal object AppPreferences {
     const val KEY_X = "indicator_x"
     const val KEY_Y = "indicator_y"
     const val KEY_THEME = "indicator_theme"
+    const val KEY_ENABLED = "indicator_enabled"
+    const val KEY_TEXT_SIZE = "indicator_text_size_sp"
     const val KEY_LIVE_CONNECTION = "live_connection"
     const val KEY_LIVE_DOWNLOAD = "live_download_bps"
     const val KEY_LIVE_UPLOAD = "live_upload_bps"
@@ -18,6 +20,7 @@ internal object AppPreferences {
 
     const val THEME_DARK = "dark"
     const val THEME_LIGHT = "light"
+    const val DEFAULT_TEXT_SIZE_SP = 13
 
     const val UNIT_AUTO = "auto"
     const val UNIT_MBPS = "mbps"
