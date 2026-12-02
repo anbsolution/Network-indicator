@@ -17,6 +17,7 @@ internal object AppPreferences {
     const val KEY_SESSION_RX = "session_rx_bytes"
     const val KEY_SESSION_TX = "session_tx_bytes"
     const val KEY_HISTORY = "speed_history"
+    const val KEY_TOP_POSITION_VERSION = "indicator_top_position_version"
 
     const val THEME_DARK = "dark"
     const val THEME_LIGHT = "light"

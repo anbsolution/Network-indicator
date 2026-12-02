@@ -142,7 +142,7 @@ class SpeedIndicatorService : Service() {
 
     private fun createIndicator() {
         speedText = TextView(this).apply {
-            text = "↓ 0 B/s\n↑ 0 B/s\nWi-Fi"
+            text = "↓ 0 B/s  ↑ 0 B/s  • Wi-Fi"
             typeface = Typeface.create("sans", Typeface.BOLD)
             setLineSpacing(3f, 1f)
             setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -171,8 +171,19 @@ class SpeedIndicatorService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             val preferences = AppPreferences.get(this@SpeedIndicatorService)
-            x = preferences.getInt(AppPreferences.KEY_X, dp(8))
-            y = preferences.getInt(AppPreferences.KEY_Y, statusBarHeight() + dp(4))
+            val topPositionVersion = preferences.getInt(AppPreferences.KEY_TOP_POSITION_VERSION, 0)
+            if (topPositionVersion < TOP_POSITION_VERSION) {
+                x = dp(8)
+                y = topOverlayY()
+                preferences.edit()
+                    .putInt(AppPreferences.KEY_X, x)
+                    .putInt(AppPreferences.KEY_Y, y)
+                    .putInt(AppPreferences.KEY_TOP_POSITION_VERSION, TOP_POSITION_VERSION)
+                    .apply()
+            } else {
+                x = preferences.getInt(AppPreferences.KEY_X, dp(8))
+                y = preferences.getInt(AppPreferences.KEY_Y, topOverlayY())
+            }
         }
         initialParams = params
         windowManager.addView(indicator, params)
@@ -181,7 +192,7 @@ class SpeedIndicatorService : Service() {
                 val width = windowManager.defaultDisplay.width
                 val height = windowManager.defaultDisplay.height
                 params.x = params.x.coerceIn(0, (width - indicator.width).coerceAtLeast(0))
-                params.y = params.y.coerceIn(statusBarHeight() + dp(4), maxOverlayY(height, indicator.height))
+                params.y = params.y.coerceIn(topOverlayY(), maxOverlayY(height, indicator.height))
                 windowManager.updateViewLayout(indicator, params)
             }
         }
@@ -200,7 +211,7 @@ class SpeedIndicatorService : Service() {
         sessionTxBytes += (txBytes - lastTxBytes).coerceAtLeast(0)
 
         val connection = getConnectionType()
-        val text = "↓ ${formatSpeed(downloadPerSecond)}\n↑ ${formatSpeed(uploadPerSecond)}\n$connection"
+        val text = "↓ ${formatSpeed(downloadPerSecond)}  ↑ ${formatSpeed(uploadPerSecond)}  • $connection"
         speedText.text = text
 
         if (now - lastNotificationUpdateMs >= NOTIFICATION_REFRESH_MS) {
@@ -262,6 +273,17 @@ class SpeedIndicatorService : Service() {
     private fun statusBarHeight(): Int {
         val resourceId = resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (resourceId > 0) resources.getDimensionPixelSize(resourceId) else dp(24)
+    }
+
+    private fun topOverlayY(): Int {
+        val cutoutInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val windowInsets = indicator.rootWindowInsets
+            val cutout = windowInsets?.displayCutout
+            (cutout?.safeInsetTop ?: 0)
+        } else {
+            0
+        }
+        return (cutoutInset.coerceAtLeast(statusBarHeight()) + dp(4))
     }
 
     private fun navigationBarHeight(): Int {
@@ -338,7 +360,7 @@ class SpeedIndicatorService : Service() {
                     val requestedY = startY + (event.rawY - touchStartY).toInt()
                     params.x = requestedX.coerceIn(0, (width - indicatorWidth).coerceAtLeast(0))
                     params.y = requestedY.coerceIn(
-                        statusBarHeight() + dp(4),
+                        topOverlayY(),
                         maxOverlayY(height, indicatorHeight)
                     )
                     windowManager.updateViewLayout(indicator, params)
@@ -370,6 +392,7 @@ class SpeedIndicatorService : Service() {
         private const val MIN_TEXT_SIZE_SP = 10
         private const val MAX_TEXT_SIZE_SP = 18
         private const val NOTIFICATION_REFRESH_MS = 5000L
+        private const val TOP_POSITION_VERSION = 1
         @Volatile
         var isRunning = false
             private set
