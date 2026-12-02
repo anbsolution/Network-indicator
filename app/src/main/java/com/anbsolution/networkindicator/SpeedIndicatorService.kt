@@ -2,10 +2,16 @@ package com.anbsolution.networkindicator
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.graphics.drawable.GradientDrawable
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -28,6 +34,8 @@ class SpeedIndicatorService : Service() {
     private var lastTime = 0L
     private var initialParams: WindowManager.LayoutParams? = null
     private var refreshIntervalMs = AppPreferences.DEFAULT_INTERVAL_MS
+    private var sessionRxBytes = 0L
+    private var sessionTxBytes = 0L
 
     private val updateTask = object : Runnable {
         override fun run() {
@@ -59,6 +67,8 @@ class SpeedIndicatorService : Service() {
         lastRxBytes = android.net.TrafficStats.getTotalRxBytes()
         lastTxBytes = android.net.TrafficStats.getTotalTxBytes()
         lastTime = System.currentTimeMillis()
+        sessionRxBytes = 0L
+        sessionTxBytes = 0L
         refreshIntervalMs = AppPreferences.get(this).getLong(
             AppPreferences.KEY_INTERVAL,
             AppPreferences.DEFAULT_INTERVAL_MS
@@ -123,18 +133,31 @@ class SpeedIndicatorService : Service() {
             .build()
 
     private fun createIndicator() {
+        val theme = AppPreferences.get(this).getString(AppPreferences.KEY_THEME, AppPreferences.THEME_DARK)
+        val darkTheme = theme == AppPreferences.THEME_DARK
         speedText = TextView(this).apply {
-            text = "↓ 0 B/s\n↑ 0 B/s"
-            textSize = 12f
-            setTextColor(0xFFFFFFFF.toInt())
-            setPadding(24, 16, 24, 16)
-            gravity = Gravity.CENTER
+            text = "↓ 0 B/s\n↑ 0 B/s\nWi-Fi"
+            textSize = 13f
+            typeface = Typeface.create("sans", Typeface.BOLD)
+            setTextColor(if (darkTheme) Color.WHITE else Color.parseColor("#17201B"))
+            setLineSpacing(3f, 1f)
+            setPadding(28, 18, 28, 18)
+            gravity = Gravity.START
         }
 
         indicator = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.indicator_background)
-            elevation = 12f
+            if (darkTheme) {
+                setBackgroundResource(R.drawable.indicator_background)
+            } else {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(Color.parseColor("#F7FBF8"))
+                    setStroke(dp(1), Color.parseColor("#BFCBC3"))
+                    cornerRadius = dp(14).toFloat()
+                }
+            }
+            elevation = 16f
             addView(speedText)
             setOnTouchListener(DragTouchListener())
         }
@@ -177,7 +200,11 @@ class SpeedIndicatorService : Service() {
         val downloadPerSecond = ((rxBytes - lastRxBytes).coerceAtLeast(0).toDouble() / elapsedSeconds).toLong()
         val uploadPerSecond = ((txBytes - lastTxBytes).coerceAtLeast(0).toDouble() / elapsedSeconds).toLong()
 
-        val text = "↓ ${formatSpeed(downloadPerSecond)}\n↑ ${formatSpeed(uploadPerSecond)}"
+        sessionRxBytes += (rxBytes - lastRxBytes).coerceAtLeast(0)
+        sessionTxBytes += (txBytes - lastTxBytes).coerceAtLeast(0)
+
+        val connection = getConnectionType()
+        val text = "↓ ${formatSpeed(downloadPerSecond)}\n↑ ${formatSpeed(uploadPerSecond)}\n$connection"
         speedText.text = text
 
         val notificationText =
@@ -185,10 +212,53 @@ class SpeedIndicatorService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, buildNotification(notificationText))
 
+        val preferences = AppPreferences.get(this)
+        preferences.edit()
+            .putString(AppPreferences.KEY_LIVE_CONNECTION, connection)
+            .putLong(AppPreferences.KEY_LIVE_DOWNLOAD, downloadPerSecond)
+            .putLong(AppPreferences.KEY_LIVE_UPLOAD, uploadPerSecond)
+            .putLong(AppPreferences.KEY_SESSION_RX, sessionRxBytes)
+            .putLong(AppPreferences.KEY_SESSION_TX, sessionTxBytes)
+            .apply()
+
+        val history = preferences.getString(AppPreferences.KEY_HISTORY, "")
+            .orEmpty()
+            .split(',')
+            .filter { it.isNotBlank() }
+            .takeLast(29)
+            .toMutableList()
+        history.add(downloadPerSecond.toString())
+        preferences.edit()
+            .putString(AppPreferences.KEY_HISTORY, history.joinToString(","))
+            .apply()
+
+        sendBroadcast(Intent(ACTION_LIVE_UPDATE).apply {
+            putExtra(EXTRA_CONNECTION, connection)
+            putExtra(EXTRA_DOWNLOAD, downloadPerSecond)
+            putExtra(EXTRA_UPLOAD, uploadPerSecond)
+            putExtra(EXTRA_RX, sessionRxBytes)
+            putExtra(EXTRA_TX, sessionTxBytes)
+        })
+
         lastRxBytes = rxBytes
         lastTxBytes = txBytes
         lastTime = now
     }
+
+    private fun getConnectionType(): String {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = manager.activeNetwork ?: return "Offline"
+        val capabilities = manager.getNetworkCapabilities(network) ?: return "Offline"
+        return when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> "Connected"
+        }
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
 
     private fun formatSpeed(bytesPerSecond: Long): String {
         val unit = AppPreferences.get(this).getString(
@@ -249,6 +319,12 @@ class SpeedIndicatorService : Service() {
             "com.anbsolution.networkindicator.ACTION_STOP_INDICATOR"
         private const val CHANNEL_ID = "network_indicator_channel"
         private const val NOTIFICATION_ID = 4242
+        const val ACTION_LIVE_UPDATE = "com.anbsolution.networkindicator.LIVE_UPDATE"
+        const val EXTRA_CONNECTION = "connection"
+        const val EXTRA_DOWNLOAD = "download"
+        const val EXTRA_UPLOAD = "upload"
+        const val EXTRA_RX = "rx"
+        const val EXTRA_TX = "tx"
         private const val MIN_INTERVAL_MS = 500L
         private const val MAX_INTERVAL_MS = 5000L
         @Volatile

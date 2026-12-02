@@ -7,7 +7,9 @@ Android app for showing real-time mobile/Wi-Fi download and upload speeds in a s
 - Live download and upload speed on mobile data and Wi-Fi
 - Draggable on-screen indicator
 - Notification "Stop" action
-- Configurable speed units and refresh interval
+- Configurable speed units, refresh interval, and indicator theme
+- Live connection type and per-session download/upload totals
+- Rolling download activity chart in the app
 - Remembers the floating indicator position
 - Foreground notification and battery-optimization settings shortcut
 - Foreground notification while monitoring

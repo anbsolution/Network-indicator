@@ -8,6 +8,16 @@ internal object AppPreferences {
     const val KEY_INTERVAL = "refresh_interval_ms"
     const val KEY_X = "indicator_x"
     const val KEY_Y = "indicator_y"
+    const val KEY_THEME = "indicator_theme"
+    const val KEY_LIVE_CONNECTION = "live_connection"
+    const val KEY_LIVE_DOWNLOAD = "live_download_bps"
+    const val KEY_LIVE_UPLOAD = "live_upload_bps"
+    const val KEY_SESSION_RX = "session_rx_bytes"
+    const val KEY_SESSION_TX = "session_tx_bytes"
+    const val KEY_HISTORY = "speed_history"
+
+    const val THEME_DARK = "dark"
+    const val THEME_LIGHT = "light"
 
     const val UNIT_AUTO = "auto"
     const val UNIT_MBPS = "mbps"

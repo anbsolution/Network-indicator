@@ -2,143 +2,516 @@ package com.anbsolution.networkindicator
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
-    private lateinit var statusText: TextView
+    private lateinit var statusTitle: TextView
+    private lateinit var statusDetail: TextView
+    private lateinit var primaryButton: Button
+    private lateinit var statusDot: View
+    private lateinit var liveDownload: TextView
+    private lateinit var liveUpload: TextView
+    private lateinit var liveConnection: TextView
+    private lateinit var sessionDownload: TextView
+    private lateinit var sessionUpload: TextView
+    private lateinit var historyView: SpeedHistoryView
+
+    private val liveReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != SpeedIndicatorService.ACTION_LIVE_UPDATE) return
+            liveDownload.text = formatBytesPerSecond(intent.getLongExtra(SpeedIndicatorService.EXTRA_DOWNLOAD, 0L))
+            liveUpload.text = formatBytesPerSecond(intent.getLongExtra(SpeedIndicatorService.EXTRA_UPLOAD, 0L))
+            liveConnection.text = intent.getStringExtra(SpeedIndicatorService.EXTRA_CONNECTION) ?: "Connected"
+            sessionDownload.text = formatBytes(intent.getLongExtra(SpeedIndicatorService.EXTRA_RX, 0L))
+            sessionUpload.text = formatBytes(intent.getLongExtra(SpeedIndicatorService.EXTRA_TX, 0L))
+            refreshHistory()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.parseColor("#F3F7F5")
+        window.navigationBarColor = Color.parseColor("#F3F7F5")
 
-        val root = LinearLayout(this).apply {
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 64, 48, 48)
-            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(24), dp(20), dp(28))
         }
 
-        val title = TextView(this).apply {
-            text = "Network Speed Indicator"
-            textSize = 24f
-            gravity = Gravity.CENTER
+        val header = TextView(this).apply {
+            text = "Network Indicator"
+            textSize = 25f
+            typeface = Typeface.create("sans", Typeface.NORMAL)
+            setTextColor(Color.parseColor("#17201B"))
         }
 
-        statusText = TextView(this).apply {
-            text = "Enable permissions, then start the indicator."
+        val subtitle = TextView(this).apply {
+            text = "Live connection monitor"
+            textSize = 14f
+            setPadding(0, dp(4), 0, dp(20))
+            setTextColor(Color.parseColor("#66736C"))
+        }
+
+        val statusCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(18), dp(16), dp(18))
+            background = roundedBackground("#FFFFFF", 8f)
+            elevation = dp(2).toFloat()
+        }
+
+        statusDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
+                marginEnd = dp(12)
+            }
+            background = roundedBackground("#A9B4AE", 5f)
+        }
+
+        val statusCopy = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        statusTitle = TextView(this).apply {
+            text = "Indicator off"
             textSize = 16f
-            setPadding(0, 32, 0, 32)
-            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans", Typeface.BOLD)
+            setTextColor(Color.parseColor("#17201B"))
         }
+        statusDetail = TextView(this).apply {
+            text = "Start to monitor download and upload speed"
+            textSize = 13f
+            setPadding(0, dp(3), 0, 0)
+            setTextColor(Color.parseColor("#66736C"))
+        }
+        statusCopy.addView(statusTitle)
+        statusCopy.addView(statusDetail)
+        statusCard.addView(statusDot)
+        statusCard.addView(statusCopy)
 
-        val startButton = Button(this).apply {
+        primaryButton = Button(this).apply {
             text = "Start indicator"
-            setOnClickListener { requestPermissionsAndStart(statusText) }
-        }
-
-        val stopButton = Button(this).apply {
-            text = "Stop indicator"
+            textSize = 15f
+            isAllCaps = false
+            typeface = Typeface.create("sans", Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+            background = roundedBackground("#176B45", 8f)
+            stateListAnimator = null
             setOnClickListener {
-                stopService(Intent(this@MainActivity, SpeedIndicatorService::class.java))
-                statusText.text = "Indicator stopped."
+                if (SpeedIndicatorService.isRunning) stopIndicator()
+                else requestPermissionsAndStart()
             }
         }
 
-        val settingsButton = Button(this).apply {
-            text = "Display and background settings"
-            setOnClickListener { showSettings() }
-        }
+        val liveCard = buildLiveCard()
+        val historyCard = buildHistoryCard()
+        val preferencesCard = buildPreferencesCard()
 
-        root.addView(title)
-        root.addView(statusText)
-        root.addView(startButton)
-        root.addView(stopButton)
-        root.addView(settingsButton)
-        setContentView(root)
+        val batteryCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+            background = roundedBackground("#FFFFFF", 8f)
+            elevation = dp(2).toFloat()
+            setOnClickListener { openBatteryOptimizationSettings() }
+        }
+        batteryCard.addView(sectionTitle("Background reliability"))
+        batteryCard.addView(TextView(this).apply {
+            text = "Allow unrestricted use for stable monitoring"
+            textSize = 13f
+            setPadding(0, dp(4), 0, 0)
+            setTextColor(Color.parseColor("#66736C"))
+        })
+
+        content.addView(header)
+        content.addView(subtitle)
+        content.addView(statusCard)
+        content.addView(primaryButton)
+        content.addView(liveCard)
+        content.addView(historyCard)
+        content.addView(preferencesCard)
+        content.addView(batteryCard)
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.parseColor("#F3F7F5"))
+            addView(content)
+        }
+        setContentView(scroll)
+        updateRunningState()
+    }
+
+    private fun buildLiveCard(): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+            background = roundedBackground("#FFFFFF", 8f)
+            elevation = dp(2).toFloat()
+        }
+        card.addView(sectionTitle("Live session"))
+
+        val metrics = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        liveDownload = metricValue("0 B/s")
+        liveUpload = metricValue("0 B/s")
+        liveConnection = TextView(this).apply {
+            text = "Detecting"
+            textSize = 13f
+            setTextColor(Color.parseColor("#176B45"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        metrics.addView(metricColumn("DOWNLOAD", liveDownload))
+        metrics.addView(metricColumn("UPLOAD", liveUpload))
+        metrics.addView(metricColumn("NETWORK", liveConnection))
+        card.addView(metrics)
+
+        val totals = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        sessionDownload = TextView(this).apply { text = "0 B" }
+        sessionUpload = TextView(this).apply { text = "0 B" }
+        totals.addView(metricColumn("DOWNLOADED", sessionDownload))
+        totals.addView(metricColumn("UPLOADED", sessionUpload))
+        card.addView(totals)
+        refreshLivePreferences()
+        return card
+    }
+
+    private fun buildHistoryCard(): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+            background = roundedBackground("#FFFFFF", 8f)
+            elevation = dp(2).toFloat()
+        }
+        card.addView(sectionTitle("Download activity"))
+        historyView = SpeedHistoryView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(72)
+            ).apply { topMargin = dp(10) }
+        }
+        card.addView(historyView)
+        refreshHistory()
+        return card
+    }
+
+    private fun buildPreferencesCard(): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+            background = roundedBackground("#FFFFFF", 8f)
+            elevation = dp(2).toFloat()
+        }
+        card.addView(sectionTitle("Display"))
+        card.addView(label("Speed unit"))
+
+        val preferences = AppPreferences.get(this)
+        val unitRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val auto = unitButton("Auto", preferences.getString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_AUTO) == AppPreferences.UNIT_AUTO)
+        val mbps = unitButton("Mbps", preferences.getString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_AUTO) == AppPreferences.UNIT_MBPS)
+        auto.setOnClickListener {
+            preferences.edit().putString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_AUTO).apply()
+            refreshUnitButtons(unitRow, AppPreferences.UNIT_AUTO)
+        }
+        mbps.setOnClickListener {
+            preferences.edit().putString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_MBPS).apply()
+            refreshUnitButtons(unitRow, AppPreferences.UNIT_MBPS)
+        }
+        unitRow.addView(auto)
+        unitRow.addView(mbps)
+        card.addView(unitRow)
+
+        card.addView(label("Refresh interval").apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(16)
+        })
+        val intervalRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val intervals = listOf(500L to "0.5s", 1000L to "1s", 2000L to "2s", 5000L to "5s")
+        val currentInterval = preferences.getLong(AppPreferences.KEY_INTERVAL, AppPreferences.DEFAULT_INTERVAL_MS)
+        intervals.forEach { (milliseconds, name) ->
+            val button = intervalButton(name, milliseconds == currentInterval)
+            button.setOnClickListener {
+                preferences.edit().putLong(AppPreferences.KEY_INTERVAL, milliseconds).apply()
+                refreshIntervalButtons(intervalRow, milliseconds)
+            }
+            intervalRow.addView(button)
+        }
+        card.addView(intervalRow)
+
+        card.addView(label("Indicator theme").apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(16)
+        })
+        val themeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val currentTheme = preferences.getString(AppPreferences.KEY_THEME, AppPreferences.THEME_DARK)
+        val darkTheme = unitButton("Dark", currentTheme == AppPreferences.THEME_DARK)
+        val lightTheme = unitButton("Light", currentTheme == AppPreferences.THEME_LIGHT)
+        darkTheme.setOnClickListener {
+            preferences.edit().putString(AppPreferences.KEY_THEME, AppPreferences.THEME_DARK).apply()
+            refreshThemeButtons(themeRow, AppPreferences.THEME_DARK)
+        }
+        lightTheme.setOnClickListener {
+            preferences.edit().putString(AppPreferences.KEY_THEME, AppPreferences.THEME_LIGHT).apply()
+            refreshThemeButtons(themeRow, AppPreferences.THEME_LIGHT)
+        }
+        themeRow.addView(darkTheme)
+        themeRow.addView(lightTheme)
+        card.addView(themeRow)
+        return card
+    }
+
+    private fun refreshUnitButtons(row: LinearLayout, unit: String) {
+        for (index in 0 until row.childCount) {
+            val button = row.getChildAt(index) as Button
+            val selected = (unit == AppPreferences.UNIT_AUTO && index == 0) ||
+                (unit == AppPreferences.UNIT_MBPS && index == 1)
+            styleSegment(button, selected)
+        }
+    }
+
+    private fun refreshIntervalButtons(row: LinearLayout, interval: Long) {
+        val intervals = listOf(500L, 1000L, 2000L, 5000L)
+        for (index in 0 until row.childCount) {
+            styleSegment(row.getChildAt(index) as Button, intervals[index] == interval)
+        }
+    }
+
+    private fun unitButton(text: String, selected: Boolean) = Button(this).apply {
+        this.text = text
+        textSize = 13f
+        isAllCaps = false
+        styleSegment(this, selected)
+        layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+            if (parent == null) marginEnd = dp(8)
+        }
+    }
+
+    private fun intervalButton(text: String, selected: Boolean) = Button(this).apply {
+        this.text = text
+        textSize = 13f
+        isAllCaps = false
+        styleSegment(this, selected)
+        layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+            marginEnd = dp(6)
+        }
+    }
+
+    private fun styleSegment(button: Button, selected: Boolean) {
+        button.background = roundedBackground(if (selected) "#DDEEE4" else "#F1F4F2", 8f)
+        button.setTextColor(Color.parseColor(if (selected) "#176B45" else "#66736C"))
+        button.typeface = Typeface.create("sans", if (selected) Typeface.BOLD else Typeface.NORMAL)
+        button.stateListAnimator = null
+    }
+
+    private fun sectionTitle(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 16f
+        typeface = Typeface.create("sans", Typeface.BOLD)
+        setTextColor(Color.parseColor("#17201B"))
+    }
+
+    private fun label(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        setPadding(0, dp(12), 0, 0)
+        setTextColor(Color.parseColor("#66736C"))
     }
 
     override fun onResume() {
         super.onResume()
-        if (::statusText.isInitialized) {
-            statusText.text =
-                if (SpeedIndicatorService.isRunning) "Indicator running."
-                else "Enable overlay permission, then start the indicator."
+        updateRunningState()
+        refreshLivePreferences()
+        refreshHistory()
+    }
+
+    private fun updateRunningState() {
+        if (!::primaryButton.isInitialized) return
+        if (SpeedIndicatorService.isRunning) {
+            statusTitle.text = "Indicator running"
+            statusDetail.text = "Floating speed monitor is visible"
+            statusDot.background = roundedBackground("#27A267", 5f)
+            primaryButton.text = "Stop indicator"
+            primaryButton.background = roundedBackground("#E8ECE9", 8f)
+            primaryButton.setTextColor(Color.parseColor("#3F4B44"))
+        } else {
+            statusTitle.text = "Indicator off"
+            statusDetail.text = "Start to monitor download and upload speed"
+            statusDot.background = roundedBackground("#A9B4AE", 5f)
+            primaryButton.text = "Start indicator"
+            primaryButton.background = roundedBackground("#176B45", 8f)
+            primaryButton.setTextColor(Color.WHITE)
         }
     }
 
-    private fun showSettings() {
-        val preferences = AppPreferences.get(this)
-        val unit = preferences.getString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_AUTO)
-        val interval = preferences.getLong(
-            AppPreferences.KEY_INTERVAL,
-            AppPreferences.DEFAULT_INTERVAL_MS
-        )
-        val options = arrayOf(
-            "Speed unit: Auto (B/s, KB/s, MB/s)${if (unit == AppPreferences.UNIT_AUTO) " ✓" else ""}",
-            "Speed unit: Mbps${if (unit == AppPreferences.UNIT_MBPS) " ✓" else ""}",
-            "Refresh interval: 0.5 seconds${if (interval == 500L) " ✓" else ""}",
-            "Refresh interval: 1 second${if (interval == 1000L) " ✓" else ""}",
-            "Refresh interval: 2 seconds${if (interval == 2000L) " ✓" else ""}",
-            "Refresh interval: 5 seconds${if (interval == 5000L) " ✓" else ""}",
-            "Open battery optimization settings"
-        )
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(SpeedIndicatorService.ACTION_LIVE_UPDATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(liveReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(liveReceiver, filter)
+        }
+    }
 
-        AlertDialog.Builder(this)
-            .setTitle("Indicator settings")
-            .setItems(options) { _, selected ->
-                when (selected) {
-                    0 -> preferences.edit().putString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_AUTO).apply()
-                    1 -> preferences.edit().putString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_MBPS).apply()
-                    2 -> preferences.edit().putLong(AppPreferences.KEY_INTERVAL, 500L).apply()
-                    3 -> preferences.edit().putLong(AppPreferences.KEY_INTERVAL, 1000L).apply()
-                    4 -> preferences.edit().putLong(AppPreferences.KEY_INTERVAL, 2000L).apply()
-                    5 -> preferences.edit().putLong(AppPreferences.KEY_INTERVAL, 5000L).apply()
-                    6 -> openBatteryOptimizationSettings()
-                }
-                if (selected in 0..5) showSettings()
-            }
-            .setNegativeButton("Close", null)
-            .show()
+    override fun onStop() {
+        unregisterReceiver(liveReceiver)
+        super.onStop()
+    }
+
+    private fun metricColumn(labelText: String, value: TextView): LinearLayout {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        column.addView(TextView(this).apply {
+            text = labelText
+            textSize = 10f
+            typeface = Typeface.create("sans", Typeface.BOLD)
+            setTextColor(Color.parseColor("#8A968F"))
+        })
+        column.addView(value.apply { setPadding(0, dp(4), 0, 0) })
+        return column
+    }
+
+    private fun metricValue(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        typeface = Typeface.create("sans", Typeface.BOLD)
+        setTextColor(Color.parseColor("#17201B"))
+    }
+
+    private fun refreshThemeButtons(row: LinearLayout, theme: String) {
+        for (index in 0 until row.childCount) {
+            val selected = (theme == AppPreferences.THEME_DARK && index == 0) ||
+                (theme == AppPreferences.THEME_LIGHT && index == 1)
+            styleSegment(row.getChildAt(index) as Button, selected)
+        }
+    }
+
+    private fun refreshLivePreferences() {
+        if (!::liveDownload.isInitialized) return
+        val preferences = AppPreferences.get(this)
+        liveDownload.text = formatBytesPerSecond(preferences.getLong(AppPreferences.KEY_LIVE_DOWNLOAD, 0L))
+        liveUpload.text = formatBytesPerSecond(preferences.getLong(AppPreferences.KEY_LIVE_UPLOAD, 0L))
+        liveConnection.text = preferences.getString(AppPreferences.KEY_LIVE_CONNECTION, "Detecting")
+        sessionDownload.text = formatBytes(preferences.getLong(AppPreferences.KEY_SESSION_RX, 0L))
+        sessionUpload.text = formatBytes(preferences.getLong(AppPreferences.KEY_SESSION_TX, 0L))
+    }
+
+    private fun refreshHistory() {
+        if (!::historyView.isInitialized) return
+        val history = AppPreferences.get(this)
+            .getString(AppPreferences.KEY_HISTORY, "")
+            .orEmpty()
+            .split(',')
+            .mapNotNull { it.toLongOrNull() }
+        historyView.setSamples(history)
+    }
+
+    private fun formatBytesPerSecond(bytes: Long): String {
+        val unit = AppPreferences.get(this).getString(AppPreferences.KEY_UNIT, AppPreferences.UNIT_AUTO)
+        if (unit == AppPreferences.UNIT_MBPS) return String.format("%.2f Mbps", bytes * 8.0 / 1_000_000.0)
+        return formatBytes(bytes) + "/s"
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes < 1024) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024) return String.format("%.1f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024) return String.format("%.1f MB", mb)
+        return String.format("%.1f GB", mb / 1024.0)
+    }
+
+    private fun stopIndicator() {
+        stopService(Intent(this, SpeedIndicatorService::class.java))
+        Toast.makeText(this, "Indicator stopped", Toast.LENGTH_SHORT).show()
+        updateRunningState()
     }
 
     private fun openBatteryOptimizationSettings() {
         val settingsIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
         if (settingsIntent.resolveActivity(packageManager) != null) {
             startActivity(settingsIntent)
-            Toast.makeText(
-                this,
-                "Find Network Indicator and allow unrestricted background use.",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(this, "Allow unrestricted use for better background monitoring", Toast.LENGTH_LONG).show()
         } else {
-            startActivity(
-                Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:$packageName")
-                )
-            )
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
     }
 
-    private fun requestPermissionsAndStart(status: TextView) {
+    private fun requestPermissionsAndStart() {
         if (!Settings.canDrawOverlays(this)) {
             AlertDialog.Builder(this)
-                .setTitle("Overlay permission")
-                .setMessage("Choose this app and enable \"Allow display over other apps\".")
+                .setTitle("Show over other apps")
+                .setMessage("Choose Network Indicator and enable \"Allow display over other apps\".")
                 .setPositiveButton("Open settings") { _, _ ->
-                    startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName")
-                        )
-                    )
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
@@ -146,47 +519,86 @@ class MainActivity : Activity() {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-            android.content.pm.PackageManager.PERMISSION_GRANTED
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
-            requestPermissions(
-                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                NOTIFICATION_PERMISSION_REQUEST
-            )
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
             return
         }
-
-        startIndicator(status)
+        startIndicator()
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == NOTIFICATION_PERMISSION_REQUEST &&
-            grantResults.isNotEmpty() &&
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST && grantResults.isNotEmpty() &&
             grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            Toast.makeText(this, "Notification permission granted", Toast.LENGTH_SHORT).show()
-            startIndicator(statusText)
-        } else if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
-            Toast.makeText(this, "Notification permission is required", Toast.LENGTH_LONG).show()
-        }
+        ) startIndicator()
+        else if (requestCode == NOTIFICATION_PERMISSION_REQUEST)
+            Toast.makeText(this, "Notification permission is needed for background monitoring", Toast.LENGTH_LONG).show()
     }
 
-    private fun startIndicator(status: TextView) {
+    private fun startIndicator() {
         val intent = Intent(this, SpeedIndicatorService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
-        status.text = "Indicator running."
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+        else startService(intent)
+        updateRunningState()
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun roundedBackground(color: String, radiusDp: Float): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(Color.parseColor(color))
+            cornerRadius = dp(radiusDp.toInt()).toFloat()
+        }
 
     companion object {
         private const val NOTIFICATION_PERMISSION_REQUEST = 1001
+    }
+}
+
+private class SpeedHistoryView(context: Context) : View(context) {
+    private var samples = listOf<Long>()
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#27A267")
+        style = Paint.Style.FILL
+    }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E5EBE7")
+        strokeWidth = 1f
+    }
+
+    fun setSamples(values: List<Long>) {
+        samples = values
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val width = width.toFloat()
+        val height = height.toFloat()
+        if (width <= 0f || height <= 0f) return
+
+        for (line in 1..3) {
+            val y = height * line / 4f
+            canvas.drawLine(0f, y, width, y, gridPaint)
+        }
+
+        if (samples.isEmpty()) {
+            barPaint.alpha = 80
+            canvas.drawRoundRect(0f, height - 8f, width, height, 8f, 8f, barPaint)
+            barPaint.alpha = 255
+            return
+        }
+
+        val max = samples.maxOrNull()?.coerceAtLeast(1L) ?: 1L
+        val slotWidth = width / samples.size.coerceAtLeast(1)
+        val barWidth = (slotWidth * 0.58f).coerceAtLeast(2f)
+        samples.forEachIndexed { index, sample ->
+            val barHeight = (sample.toFloat() / max * height * 0.92f).coerceAtLeast(3f)
+            val left = index * slotWidth + (slotWidth - barWidth) / 2f
+            val top = height - barHeight
+            canvas.drawRoundRect(left, top, left + barWidth, height, 4f, 4f, barPaint)
+        }
     }
 }
