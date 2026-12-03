@@ -12,9 +12,15 @@ Android does not provide third-party apps with a supported API to insert custom 
 - Notification "Stop" action
 - Quick Settings tile to start or stop the indicator
 - Configurable speed units, refresh interval, and indicator theme
+- Choose whether the indicator shows download, upload, or both speeds
+- Adjustable circular indicator size and opacity
 - ON/OFF indicator switch and adjustable overlay text size
 - Live connection type and per-session download/upload totals
-- Rolling download activity chart in the app
+- Reset session totals without clearing daily usage history
+- Persistent daily download/upload totals that reset at local midnight
+- Seven-day chart of tracked download/upload usage
+- Export the tracked weekly usage report as CSV
+- Rolling download/upload activity chart in the app
 - Remembers the floating indicator position
 - Foreground notification and battery-optimization settings shortcut
 - Foreground notification while monitoring

@@ -27,6 +27,8 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import org.json.JSONObject
+import java.time.LocalDate
 import kotlin.math.abs
 
 class SpeedIndicatorService : Service() {
@@ -43,6 +45,8 @@ class SpeedIndicatorService : Service() {
     private var sessionTxBytes = 0L
     private var appliedTheme: String? = null
     private var appliedTextSize = 0
+    private var appliedOpacity = -1
+    private var appliedCircleSizeDp = 0
     private var lastNotificationUpdateMs = 0L
     private var isCompact = false
     private var latestDownloadPerSecond = 0L
@@ -73,6 +77,17 @@ class SpeedIndicatorService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_RESET_SESSION) {
+            resetSessionTotals()
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_REFRESH_STYLE) {
+            if (::indicator.isInitialized) {
+                applyIndicatorStyle(force = true)
+                updateIndicatorText()
+            }
+            return START_STICKY
         }
 
         isRunning = true
@@ -149,6 +164,10 @@ class SpeedIndicatorService : Service() {
 
     private fun createIndicator() {
         val preferences = AppPreferences.get(this)
+        val circleSizeDp = preferences.getInt(
+            AppPreferences.KEY_CIRCLE_SIZE_DP,
+            AppPreferences.DEFAULT_CIRCLE_SIZE_DP
+        ).coerceIn(MIN_CIRCLE_SIZE_DP, MAX_CIRCLE_SIZE_DP)
         val circleModeVersion = preferences.getInt(AppPreferences.KEY_CIRCLE_MODE_VERSION, 0)
         isCompact = if (circleModeVersion < CIRCLE_MODE_VERSION) {
             preferences.edit()
@@ -176,10 +195,11 @@ class SpeedIndicatorService : Service() {
             setOnTouchListener(DragTouchListener())
         }
         applyIndicatorStyle(force = true)
+        updateIndicatorText()
 
         val params = WindowManager.LayoutParams(
-            if (isCompact) dp(CIRCLE_SIZE_DP) else WindowManager.LayoutParams.WRAP_CONTENT,
-            if (isCompact) dp(CIRCLE_SIZE_DP) else WindowManager.LayoutParams.WRAP_CONTENT,
+            if (isCompact) dp(circleSizeDp) else WindowManager.LayoutParams.WRAP_CONTENT,
+            if (isCompact) dp(circleSizeDp) else WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else
@@ -224,11 +244,13 @@ class SpeedIndicatorService : Service() {
         val elapsedSeconds = ((now - lastTime).coerceAtLeast(1L)).toDouble() / 1000.0
         val rxBytes = android.net.TrafficStats.getTotalRxBytes()
         val txBytes = android.net.TrafficStats.getTotalTxBytes()
-        val downloadPerSecond = ((rxBytes - lastRxBytes).coerceAtLeast(0).toDouble() / elapsedSeconds).toLong()
-        val uploadPerSecond = ((txBytes - lastTxBytes).coerceAtLeast(0).toDouble() / elapsedSeconds).toLong()
+        val receivedBytes = (rxBytes - lastRxBytes).coerceAtLeast(0)
+        val sentBytes = (txBytes - lastTxBytes).coerceAtLeast(0)
+        val downloadPerSecond = (receivedBytes.toDouble() / elapsedSeconds).toLong()
+        val uploadPerSecond = (sentBytes.toDouble() / elapsedSeconds).toLong()
 
-        sessionRxBytes += (rxBytes - lastRxBytes).coerceAtLeast(0)
-        sessionTxBytes += (txBytes - lastTxBytes).coerceAtLeast(0)
+        sessionRxBytes += receivedBytes
+        sessionTxBytes += sentBytes
 
         val connection = getConnectionType()
         latestDownloadPerSecond = downloadPerSecond
@@ -245,23 +267,51 @@ class SpeedIndicatorService : Service() {
         }
 
         val preferences = AppPreferences.get(this)
+        val today = LocalDate.now()
+        val todayKey = today.toString()
+        val storedDailyDate = preferences.getString(AppPreferences.KEY_DAILY_DATE, "")
+        if (!storedDailyDate.isNullOrEmpty() && storedDailyDate != todayKey) {
+            archiveDailyUsage(preferences, storedDailyDate, today)
+        }
+        val dailyDownloadBytes = (if (storedDailyDate == todayKey) {
+            preferences.getLong(AppPreferences.KEY_DAILY_RX, 0L)
+        } else {
+            0L
+        }) + receivedBytes
+        val dailyUploadBytes = (if (storedDailyDate == todayKey) {
+            preferences.getLong(AppPreferences.KEY_DAILY_TX, 0L)
+        } else {
+            0L
+        }) + sentBytes
         preferences.edit()
             .putString(AppPreferences.KEY_LIVE_CONNECTION, connection)
             .putLong(AppPreferences.KEY_LIVE_DOWNLOAD, downloadPerSecond)
             .putLong(AppPreferences.KEY_LIVE_UPLOAD, uploadPerSecond)
             .putLong(AppPreferences.KEY_SESSION_RX, sessionRxBytes)
             .putLong(AppPreferences.KEY_SESSION_TX, sessionTxBytes)
+            .putString(AppPreferences.KEY_DAILY_DATE, todayKey)
+            .putLong(AppPreferences.KEY_DAILY_RX, dailyDownloadBytes)
+            .putLong(AppPreferences.KEY_DAILY_TX, dailyUploadBytes)
             .apply()
 
-        val history = preferences.getString(AppPreferences.KEY_HISTORY, "")
+        val downloadHistory = preferences.getString(AppPreferences.KEY_HISTORY, "")
             .orEmpty()
             .split(',')
             .filter { it.isNotBlank() }
             .takeLast(29)
             .toMutableList()
-        history.add(downloadPerSecond.toString())
+        val uploadHistory = preferences.getString(AppPreferences.KEY_UPLOAD_HISTORY, "")
+            .orEmpty()
+            .split(',')
+            .filter { it.isNotBlank() }
+            .takeLast(downloadHistory.size)
+            .toMutableList()
+        while (uploadHistory.size < downloadHistory.size) uploadHistory.add(0, "0")
+        downloadHistory.add(downloadPerSecond.toString())
+        uploadHistory.add(uploadPerSecond.toString())
         preferences.edit()
-            .putString(AppPreferences.KEY_HISTORY, history.joinToString(","))
+            .putString(AppPreferences.KEY_HISTORY, downloadHistory.joinToString(","))
+            .putString(AppPreferences.KEY_UPLOAD_HISTORY, uploadHistory.joinToString(","))
             .apply()
 
         sendBroadcast(Intent(ACTION_LIVE_UPDATE).apply {
@@ -270,6 +320,8 @@ class SpeedIndicatorService : Service() {
             putExtra(EXTRA_UPLOAD, uploadPerSecond)
             putExtra(EXTRA_RX, sessionRxBytes)
             putExtra(EXTRA_TX, sessionTxBytes)
+            putExtra(EXTRA_DAILY_RX, dailyDownloadBytes)
+            putExtra(EXTRA_DAILY_TX, dailyUploadBytes)
         })
 
         lastRxBytes = rxBytes
@@ -277,15 +329,76 @@ class SpeedIndicatorService : Service() {
         lastTime = now
     }
 
+    private fun resetSessionTotals() {
+        sessionRxBytes = 0L
+        sessionTxBytes = 0L
+        val preferences = AppPreferences.get(this)
+        preferences.edit()
+            .putLong(AppPreferences.KEY_SESSION_RX, sessionRxBytes)
+            .putLong(AppPreferences.KEY_SESSION_TX, sessionTxBytes)
+            .apply()
+        val today = LocalDate.now().toString()
+        val isToday = preferences.getString(AppPreferences.KEY_DAILY_DATE, "") == today
+        sendBroadcast(Intent(ACTION_LIVE_UPDATE).apply {
+            putExtra(EXTRA_CONNECTION, preferences.getString(AppPreferences.KEY_LIVE_CONNECTION, "Detecting"))
+            putExtra(EXTRA_DOWNLOAD, preferences.getLong(AppPreferences.KEY_LIVE_DOWNLOAD, 0L))
+            putExtra(EXTRA_UPLOAD, preferences.getLong(AppPreferences.KEY_LIVE_UPLOAD, 0L))
+            putExtra(EXTRA_RX, sessionRxBytes)
+            putExtra(EXTRA_TX, sessionTxBytes)
+            putExtra(EXTRA_DAILY_RX, if (isToday) preferences.getLong(AppPreferences.KEY_DAILY_RX, 0L) else 0L)
+            putExtra(EXTRA_DAILY_TX, if (isToday) preferences.getLong(AppPreferences.KEY_DAILY_TX, 0L) else 0L)
+        })
+    }
+
+    private fun archiveDailyUsage(
+        preferences: android.content.SharedPreferences,
+        date: String,
+        today: LocalDate
+    ) {
+        val history = runCatching {
+            JSONObject(preferences.getString(AppPreferences.KEY_DAILY_HISTORY, "{}") ?: "{}")
+        }.getOrElse { JSONObject() }
+        history.put(
+            date,
+            JSONObject()
+                .put("download", preferences.getLong(AppPreferences.KEY_DAILY_RX, 0L))
+                .put("upload", preferences.getLong(AppPreferences.KEY_DAILY_TX, 0L))
+        )
+
+        val oldestDate = today.minusDays(MAX_STORED_DAILY_HISTORY.toLong()).toString()
+        history.keys().asSequence()
+            .filter { it < oldestDate }
+            .toList()
+            .forEach(history::remove)
+        preferences.edit().putString(AppPreferences.KEY_DAILY_HISTORY, history.toString()).apply()
+    }
+
     private fun updateIndicatorText() {
         val downloadText = formatSpeed(latestDownloadPerSecond)
         val uploadText = formatSpeed(latestUploadPerSecond)
-        speedText.text = if (isCompact) {
-            "↓ $downloadText\n↑ $uploadText"
-        } else {
-            "↓ $downloadText  ↑ $uploadText  • $latestConnection"
+        val mode = AppPreferences.get(this).getString(
+            AppPreferences.KEY_DISPLAY_MODE,
+            AppPreferences.DISPLAY_BOTH
+        ) ?: AppPreferences.DISPLAY_BOTH
+        val displayedSpeed = when (mode) {
+            AppPreferences.DISPLAY_DOWNLOAD -> "↓ $downloadText"
+            AppPreferences.DISPLAY_UPLOAD -> "↑ $uploadText"
+            else -> "↓ $downloadText  ↑ $uploadText"
         }
-        speedText.contentDescription = "Download $downloadText, upload $uploadText"
+        speedText.text = if (isCompact) {
+            if (mode == AppPreferences.DISPLAY_BOTH) {
+                "↓ $downloadText\n↑ $uploadText"
+            } else {
+                displayedSpeed
+            }
+        } else {
+            "$displayedSpeed  • $latestConnection"
+        }
+        speedText.contentDescription = when (mode) {
+            AppPreferences.DISPLAY_DOWNLOAD -> "Download speed $downloadText"
+            AppPreferences.DISPLAY_UPLOAD -> "Upload speed $uploadText"
+            else -> "Download $downloadText, upload $uploadText"
+        }
     }
 
     private fun snapIndicatorToNearestEdge(params: WindowManager.LayoutParams) {
@@ -395,9 +508,20 @@ class SpeedIndicatorService : Service() {
             AppPreferences.KEY_TEXT_SIZE,
             AppPreferences.DEFAULT_TEXT_SIZE_SP
         ).coerceIn(MIN_TEXT_SIZE_SP, MAX_TEXT_SIZE_SP)
-        if (!force && theme == appliedTheme && textSize == appliedTextSize) return
+        val opacity = preferences.getInt(
+            AppPreferences.KEY_INDICATOR_OPACITY,
+            AppPreferences.DEFAULT_INDICATOR_OPACITY
+        ).coerceIn(MIN_INDICATOR_OPACITY, MAX_INDICATOR_OPACITY)
+        val circleSizeDp = preferences.getInt(
+            AppPreferences.KEY_CIRCLE_SIZE_DP,
+            AppPreferences.DEFAULT_CIRCLE_SIZE_DP
+        ).coerceIn(MIN_CIRCLE_SIZE_DP, MAX_CIRCLE_SIZE_DP)
+        if (!force && theme == appliedTheme && textSize == appliedTextSize &&
+            opacity == appliedOpacity && circleSizeDp == appliedCircleSizeDp
+        ) return
 
         val darkTheme = theme == AppPreferences.THEME_DARK
+        indicator.alpha = opacity / 100f
         speedText.setTextColor(if (darkTheme) Color.WHITE else Color.parseColor("#17201B"))
         speedText.setTextSize(
             TypedValue.COMPLEX_UNIT_SP,
@@ -419,15 +543,17 @@ class SpeedIndicatorService : Service() {
             shape = if (isCompact) GradientDrawable.OVAL else GradientDrawable.RECTANGLE
             setColor(if (darkTheme) Color.parseColor("#F21A211D") else Color.parseColor("#F7FBF8"))
             setStroke(dp(1), if (darkTheme) Color.parseColor("#334F5B52") else Color.parseColor("#BFCBC3"))
-            cornerRadius = if (isCompact) dp(CIRCLE_SIZE_DP).toFloat() else dp(14).toFloat()
+            cornerRadius = if (isCompact) dp(circleSizeDp).toFloat() else dp(14).toFloat()
         }
         initialParams?.let { params ->
-            params.width = if (isCompact) dp(CIRCLE_SIZE_DP) else ViewGroup.LayoutParams.WRAP_CONTENT
-            params.height = if (isCompact) dp(CIRCLE_SIZE_DP) else ViewGroup.LayoutParams.WRAP_CONTENT
+            params.width = if (isCompact) dp(circleSizeDp) else ViewGroup.LayoutParams.WRAP_CONTENT
+            params.height = if (isCompact) dp(circleSizeDp) else ViewGroup.LayoutParams.WRAP_CONTENT
             if (indicator.isAttachedToWindow) windowManager.updateViewLayout(indicator, params)
         }
         appliedTheme = theme
         appliedTextSize = textSize
+        appliedOpacity = opacity
+        appliedCircleSizeDp = circleSizeDp
         indicator.requestLayout()
     }
 
@@ -495,6 +621,10 @@ class SpeedIndicatorService : Service() {
     companion object {
         const val ACTION_STOP_INDICATOR =
             "com.anbsolution.networkindicator.ACTION_STOP_INDICATOR"
+        const val ACTION_RESET_SESSION =
+            "com.anbsolution.networkindicator.ACTION_RESET_SESSION"
+        const val ACTION_REFRESH_STYLE =
+            "com.anbsolution.networkindicator.ACTION_REFRESH_STYLE"
         private const val CHANNEL_ID = "network_indicator_channel"
         private const val NOTIFICATION_ID = 4242
         const val ACTION_LIVE_UPDATE = "com.anbsolution.networkindicator.LIVE_UPDATE"
@@ -503,12 +633,18 @@ class SpeedIndicatorService : Service() {
         const val EXTRA_UPLOAD = "upload"
         const val EXTRA_RX = "rx"
         const val EXTRA_TX = "tx"
+        const val EXTRA_DAILY_RX = "daily_rx"
+        const val EXTRA_DAILY_TX = "daily_tx"
         private const val MIN_INTERVAL_MS = 500L
         private const val MAX_INTERVAL_MS = 5000L
         private const val MIN_TEXT_SIZE_SP = 10
         private const val MAX_TEXT_SIZE_SP = 18
         private const val NOTIFICATION_REFRESH_MS = 5000L
-        private const val CIRCLE_SIZE_DP = 92
+        private const val MIN_CIRCLE_SIZE_DP = 72
+        private const val MAX_CIRCLE_SIZE_DP = 132
+        private const val MIN_INDICATOR_OPACITY = 20
+        private const val MAX_INDICATOR_OPACITY = 100
+        private const val MAX_STORED_DAILY_HISTORY = 6
         private const val CIRCLE_MODE_VERSION = 1
         private const val TOP_POSITION_VERSION = 1
         @Volatile
