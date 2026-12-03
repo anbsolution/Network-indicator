@@ -11,6 +11,8 @@ internal object AppPreferences {
     const val KEY_THEME = "indicator_theme"
     const val KEY_ENABLED = "indicator_enabled"
     const val KEY_TEXT_SIZE = "indicator_text_size_sp"
+    const val KEY_COMPACT = "indicator_compact"
+    const val KEY_CIRCLE_MODE_VERSION = "indicator_circle_mode_version"
     const val KEY_LIVE_CONNECTION = "live_connection"
     const val KEY_LIVE_DOWNLOAD = "live_download_bps"
     const val KEY_LIVE_UPLOAD = "live_upload_bps"

@@ -21,10 +21,13 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import kotlin.math.abs
 
 class SpeedIndicatorService : Service() {
     private lateinit var windowManager: WindowManager
@@ -41,6 +44,10 @@ class SpeedIndicatorService : Service() {
     private var appliedTheme: String? = null
     private var appliedTextSize = 0
     private var lastNotificationUpdateMs = 0L
+    private var isCompact = false
+    private var latestDownloadPerSecond = 0L
+    private var latestUploadPerSecond = 0L
+    private var latestConnection = "Detecting"
 
     private val updateTask = object : Runnable {
         override fun run() {
@@ -141,16 +148,29 @@ class SpeedIndicatorService : Service() {
             .build()
 
     private fun createIndicator() {
+        val preferences = AppPreferences.get(this)
+        val circleModeVersion = preferences.getInt(AppPreferences.KEY_CIRCLE_MODE_VERSION, 0)
+        isCompact = if (circleModeVersion < CIRCLE_MODE_VERSION) {
+            preferences.edit()
+                .putBoolean(AppPreferences.KEY_COMPACT, true)
+                .putInt(AppPreferences.KEY_CIRCLE_MODE_VERSION, CIRCLE_MODE_VERSION)
+                .apply()
+            true
+        } else {
+            preferences.getBoolean(AppPreferences.KEY_COMPACT, true)
+        }
         speedText = TextView(this).apply {
-            text = "↓ 0 B/s  ↑ 0 B/s  • Wi-Fi"
+            text = if (isCompact) "↓ 0 B/s\n↑ 0 B/s" else "↓ 0 B/s  ↑ 0 B/s  • Detecting"
             typeface = Typeface.create("sans", Typeface.BOLD)
             setLineSpacing(3f, 1f)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            gravity = Gravity.START
+            gravity = if (isCompact) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.START
+            maxLines = if (isCompact) 2 else 1
         }
 
         indicator = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
             elevation = 16f
             addView(speedText)
             setOnTouchListener(DragTouchListener())
@@ -158,8 +178,8 @@ class SpeedIndicatorService : Service() {
         applyIndicatorStyle(force = true)
 
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            if (isCompact) dp(CIRCLE_SIZE_DP) else WindowManager.LayoutParams.WRAP_CONTENT,
+            if (isCompact) dp(CIRCLE_SIZE_DP) else WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else
@@ -211,8 +231,10 @@ class SpeedIndicatorService : Service() {
         sessionTxBytes += (txBytes - lastTxBytes).coerceAtLeast(0)
 
         val connection = getConnectionType()
-        val text = "↓ ${formatSpeed(downloadPerSecond)}  ↑ ${formatSpeed(uploadPerSecond)}  • $connection"
-        speedText.text = text
+        latestDownloadPerSecond = downloadPerSecond
+        latestUploadPerSecond = uploadPerSecond
+        latestConnection = connection
+        updateIndicatorText()
 
         if (now - lastNotificationUpdateMs >= NOTIFICATION_REFRESH_MS) {
             val notificationText =
@@ -253,6 +275,76 @@ class SpeedIndicatorService : Service() {
         lastRxBytes = rxBytes
         lastTxBytes = txBytes
         lastTime = now
+    }
+
+    private fun updateIndicatorText() {
+        val downloadText = formatSpeed(latestDownloadPerSecond)
+        val uploadText = formatSpeed(latestUploadPerSecond)
+        speedText.text = if (isCompact) {
+            "↓ $downloadText\n↑ $uploadText"
+        } else {
+            "↓ $downloadText  ↑ $uploadText  • $latestConnection"
+        }
+        speedText.contentDescription = "Download $downloadText, upload $uploadText"
+    }
+
+    private fun snapIndicatorToNearestEdge(params: WindowManager.LayoutParams) {
+        val display = windowManager.defaultDisplay
+        val width = display.width
+        val height = display.height
+        params.x = if (params.x + indicator.width / 2 < width / 2) {
+            0
+        } else {
+            (width - indicator.width).coerceAtLeast(0)
+        }
+        params.y = params.y.coerceIn(topOverlayY(), maxOverlayY(height, indicator.height))
+        windowManager.updateViewLayout(indicator, params)
+        saveIndicatorPosition(params)
+    }
+
+    private fun toggleCompactMode(params: WindowManager.LayoutParams) {
+        val displayWidth = windowManager.defaultDisplay.width
+        val isAtRightEdge = displayWidth - (params.x + indicator.width) <= dp(24)
+        isCompact = !isCompact
+        AppPreferences.get(this).edit().putBoolean(AppPreferences.KEY_COMPACT, isCompact).apply()
+
+        val layoutListener = object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                view: View,
+                left: Int,
+                top: Int,
+                right: Int,
+                bottom: Int,
+                oldLeft: Int,
+                oldTop: Int,
+                oldRight: Int,
+                oldBottom: Int
+            ) {
+                indicator.removeOnLayoutChangeListener(this)
+                indicator.post {
+                    if (!indicator.isAttachedToWindow) return@post
+                    val display = windowManager.defaultDisplay
+                    params.x = if (isAtRightEdge) {
+                        (display.width - indicator.width).coerceAtLeast(0)
+                    } else {
+                        params.x.coerceIn(0, (display.width - indicator.width).coerceAtLeast(0))
+                    }
+                    params.y = params.y.coerceIn(topOverlayY(), maxOverlayY(display.height, indicator.height))
+                    windowManager.updateViewLayout(indicator, params)
+                    saveIndicatorPosition(params)
+                }
+            }
+        }
+        indicator.addOnLayoutChangeListener(layoutListener)
+        applyIndicatorStyle(force = true)
+        updateIndicatorText()
+    }
+
+    private fun saveIndicatorPosition(params: WindowManager.LayoutParams) {
+        AppPreferences.get(this).edit()
+            .putInt(AppPreferences.KEY_X, params.x)
+            .putInt(AppPreferences.KEY_Y, params.y)
+            .apply()
     }
 
     private fun getConnectionType(): String {
@@ -307,12 +399,32 @@ class SpeedIndicatorService : Service() {
 
         val darkTheme = theme == AppPreferences.THEME_DARK
         speedText.setTextColor(if (darkTheme) Color.WHITE else Color.parseColor("#17201B"))
-        speedText.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSize.toFloat())
+        speedText.setTextSize(
+            TypedValue.COMPLEX_UNIT_SP,
+            (if (isCompact) textSize.coerceAtMost(11) else textSize).toFloat()
+        )
+        speedText.setPadding(
+            dp(if (isCompact) 5 else 12),
+            dp(if (isCompact) 4 else 8),
+            dp(if (isCompact) 5 else 12),
+            dp(if (isCompact) 4 else 8)
+        )
+        speedText.gravity = if (isCompact) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.START
+        speedText.maxLines = if (isCompact) 2 else 1
+        speedText.layoutParams = (speedText.layoutParams as LinearLayout.LayoutParams).apply {
+            width = if (isCompact) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
+            height = if (isCompact) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
+        }
         indicator.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
+            shape = if (isCompact) GradientDrawable.OVAL else GradientDrawable.RECTANGLE
             setColor(if (darkTheme) Color.parseColor("#F21A211D") else Color.parseColor("#F7FBF8"))
             setStroke(dp(1), if (darkTheme) Color.parseColor("#334F5B52") else Color.parseColor("#BFCBC3"))
-            cornerRadius = dp(14).toFloat()
+            cornerRadius = if (isCompact) dp(CIRCLE_SIZE_DP).toFloat() else dp(14).toFloat()
+        }
+        initialParams?.let { params ->
+            params.width = if (isCompact) dp(CIRCLE_SIZE_DP) else ViewGroup.LayoutParams.WRAP_CONTENT
+            params.height = if (isCompact) dp(CIRCLE_SIZE_DP) else ViewGroup.LayoutParams.WRAP_CONTENT
+            if (indicator.isAttachedToWindow) windowManager.updateViewLayout(indicator, params)
         }
         appliedTheme = theme
         appliedTextSize = textSize
@@ -340,6 +452,8 @@ class SpeedIndicatorService : Service() {
         private var startY = 0
         private var touchStartX = 0f
         private var touchStartY = 0f
+        private var moved = false
+        private val touchSlop = ViewConfiguration.get(this@SpeedIndicatorService).scaledTouchSlop
 
         override fun onTouch(view: View, event: MotionEvent): Boolean {
             val params = initialParams ?: return false
@@ -349,27 +463,29 @@ class SpeedIndicatorService : Service() {
                     startY = params.y
                     touchStartX = event.rawX
                     touchStartY = event.rawY
+                    moved = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val display = windowManager.defaultDisplay
-                    val width = display.width
-                    val height = display.height
-                    val indicatorWidth = indicator.width
-                    val indicatorHeight = indicator.height
-                    val requestedX = startX + (event.rawX - touchStartX).toInt()
-                    val requestedY = startY + (event.rawY - touchStartY).toInt()
-                    params.x = requestedX.coerceIn(0, (width - indicatorWidth).coerceAtLeast(0))
-                    params.y = requestedY.coerceIn(
-                        topOverlayY(),
-                        maxOverlayY(height, indicatorHeight)
-                    )
-                    windowManager.updateViewLayout(indicator, params)
+                    if (!moved && (abs(event.rawX - touchStartX) > touchSlop ||
+                            abs(event.rawY - touchStartY) > touchSlop)
+                    ) moved = true
+                    if (moved) {
+                        val display = windowManager.defaultDisplay
+                        val requestedX = startX + (event.rawX - touchStartX).toInt()
+                        val requestedY = startY + (event.rawY - touchStartY).toInt()
+                        params.x = requestedX.coerceIn(0, (display.width - indicator.width).coerceAtLeast(0))
+                        params.y = requestedY.coerceIn(
+                            topOverlayY(),
+                            maxOverlayY(display.height, indicator.height)
+                        )
+                        windowManager.updateViewLayout(indicator, params)
+                    }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    AppPreferences.get(this@SpeedIndicatorService).edit()
-                        .putInt(AppPreferences.KEY_X, params.x)
-                        .putInt(AppPreferences.KEY_Y, params.y)
-                        .apply()
+                MotionEvent.ACTION_UP -> {
+                    if (moved) snapIndicatorToNearestEdge(params) else toggleCompactMode(params)
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    saveIndicatorPosition(params)
                 }
             }
             return true
@@ -392,6 +508,8 @@ class SpeedIndicatorService : Service() {
         private const val MIN_TEXT_SIZE_SP = 10
         private const val MAX_TEXT_SIZE_SP = 18
         private const val NOTIFICATION_REFRESH_MS = 5000L
+        private const val CIRCLE_SIZE_DP = 92
+        private const val CIRCLE_MODE_VERSION = 1
         private const val TOP_POSITION_VERSION = 1
         @Volatile
         var isRunning = false

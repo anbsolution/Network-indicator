@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.TypedValue
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -58,36 +59,36 @@ class MainActivity : Activity() {
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(28))
+            setPadding(dp(20), dp(20), dp(20), dp(28))
         }
 
         val header = TextView(this).apply {
             text = "Network Indicator"
-            textSize = 25f
-            typeface = Typeface.create("sans", Typeface.NORMAL)
+            textSize = 24f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(Color.parseColor("#17201B"))
         }
 
         val subtitle = TextView(this).apply {
-            text = "Live connection monitor"
-            textSize = 14f
-            setPadding(0, dp(4), 0, dp(20))
+            text = "Live speed and session activity"
+            textSize = 13f
+            setPadding(0, dp(4), 0, dp(18))
             setTextColor(Color.parseColor("#66736C"))
         }
 
         val statusCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(18), dp(16), dp(18))
-            background = roundedBackground("#FFFFFF", 8f)
-            elevation = dp(2).toFloat()
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            background = roundedBackground("#172820", 8f)
+            minimumHeight = dp(82)
         }
 
         statusDot = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
                 marginEnd = dp(12)
             }
-            background = roundedBackground("#A9B4AE", 5f)
+            background = roundedBackground("#B7EF72", 5f)
         }
 
         val statusCopy = LinearLayout(this).apply {
@@ -97,14 +98,14 @@ class MainActivity : Activity() {
         statusTitle = TextView(this).apply {
             text = "Indicator off"
             textSize = 16f
-            typeface = Typeface.create("sans", Typeface.BOLD)
-            setTextColor(Color.parseColor("#17201B"))
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Color.WHITE)
         }
         statusDetail = TextView(this).apply {
             text = "Start to monitor download and upload speed"
             textSize = 13f
             setPadding(0, dp(3), 0, 0)
-            setTextColor(Color.parseColor("#66736C"))
+            setTextColor(Color.parseColor("#C2D0C7"))
         }
         statusCopy.addView(statusTitle)
         statusCopy.addView(statusDetail)
@@ -112,15 +113,15 @@ class MainActivity : Activity() {
         statusCard.addView(statusCopy)
 
         indicatorSwitch = Switch(this).apply {
-            text = "Show top indicator"
-            textSize = 15f
-            typeface = Typeface.create("sans", Typeface.BOLD)
+            text = "Floating indicator"
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(Color.parseColor("#17201B"))
-            setPadding(dp(4), dp(10), dp(4), dp(10))
+            setPadding(dp(4), dp(8), dp(4), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
+            ).apply { topMargin = dp(8) }
             setOnCheckedChangeListener { _, enabled ->
                 if (updatingSwitch) return@setOnCheckedChangeListener
                 if (enabled) {
@@ -180,7 +181,7 @@ class MainActivity : Activity() {
     private fun buildLiveCard(): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(16))
+            setPadding(dp(18), dp(16), dp(18), dp(16))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -188,7 +189,22 @@ class MainActivity : Activity() {
             background = roundedBackground("#FFFFFF", 8f)
             elevation = dp(2).toFloat()
         }
-        card.addView(sectionTitle("Live session"))
+        val liveHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        liveConnection = TextView(this).apply {
+            text = "Detecting"
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setTextColor(Color.parseColor("#176B45"))
+            background = roundedBackground("#E8F4EA", 8f)
+        }
+        liveHeader.addView(sectionTitle("Live traffic"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        liveHeader.addView(liveConnection)
+        card.addView(liveHeader)
 
         val metrics = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -199,16 +215,16 @@ class MainActivity : Activity() {
         }
         liveDownload = metricValue("0 B/s")
         liveUpload = metricValue("0 B/s")
-        liveConnection = TextView(this).apply {
-            text = "Detecting"
-            textSize = 13f
-            setTextColor(Color.parseColor("#176B45"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
         metrics.addView(metricColumn("DOWNLOAD", liveDownload))
         metrics.addView(metricColumn("UPLOAD", liveUpload))
-        metrics.addView(metricColumn("NETWORK", liveConnection))
         card.addView(metrics)
+
+        card.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor("#E8EDE9"))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                topMargin = dp(14)
+            }
+        })
 
         val totals = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -427,9 +443,21 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Overlay permission is required", Toast.LENGTH_LONG).show()
             }
         }
+        if (intent?.getBooleanExtra(NetworkIndicatorTileService.EXTRA_START_FROM_TILE, false) == true) {
+            intent.removeExtra(NetworkIndicatorTileService.EXTRA_START_FROM_TILE)
+            if (!SpeedIndicatorService.isRunning) {
+                setSwitchChecked(true)
+                requestPermissionsAndStart()
+            }
+        }
         updateRunningState()
         refreshLivePreferences()
         refreshHistory()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     private fun updateRunningState() {
@@ -441,11 +469,11 @@ class MainActivity : Activity() {
             statusTitle.text = if (pendingStart) "Indicator starting" else "Indicator running"
             statusDetail.text = if (pendingStart) "Allow the requested permission to continue"
                 else "Top-edge overlay is active below the system status bar"
-            statusDot.background = roundedBackground("#27A267", 5f)
+            statusDot.background = roundedBackground("#B7EF72", 5f)
         } else {
             statusTitle.text = "Indicator off"
             statusDetail.text = "Start to monitor download and upload speed"
-            statusDot.background = roundedBackground("#A9B4AE", 5f)
+            statusDot.background = roundedBackground("#65766D", 5f)
         }
     }
 
@@ -479,7 +507,7 @@ class MainActivity : Activity() {
         column.addView(TextView(this).apply {
             text = labelText
             textSize = 10f
-            typeface = Typeface.create("sans", Typeface.BOLD)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(Color.parseColor("#8A968F"))
         })
         column.addView(value.apply { setPadding(0, dp(4), 0, 0) })
@@ -488,8 +516,9 @@ class MainActivity : Activity() {
 
     private fun metricValue(text: String) = TextView(this).apply {
         this.text = text
-        textSize = 14f
-        typeface = Typeface.create("sans", Typeface.BOLD)
+        textSize = 22f
+        setAutoSizeTextTypeUniformWithConfiguration(16, 22, 1, TypedValue.COMPLEX_UNIT_SP)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(Color.parseColor("#17201B"))
     }
 

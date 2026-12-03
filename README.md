@@ -8,7 +8,9 @@ Android does not provide third-party apps with a supported API to insert custom 
 
 - Live download and upload speed on mobile data and Wi-Fi
 - Draggable on-screen indicator
+- Round circular speed widget by default; tap to expand into a bar, and drag to snap it to the nearest screen edge
 - Notification "Stop" action
+- Quick Settings tile to start or stop the indicator
 - Configurable speed units, refresh interval, and indicator theme
 - ON/OFF indicator switch and adjustable overlay text size
 - Live connection type and per-session download/upload totals
